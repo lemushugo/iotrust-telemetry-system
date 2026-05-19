@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>IoTRust - Panel de Telemetría Espacial</title>
+    
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            display: flex;
+            flex-direction: column;
+            height: 100vh;
+        }
+        header {
+            background-color: #1e293b;
+            color: #f8fafc;
+            padding: 12px 20px;
+            text-align: center;
+            font-size: 1.3rem;
+            font-weight: bold;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+        #map {
+            flex-grow: 1;
+            width: 100%;
+        }
+        .popup-custom {
+            font-size: 0.9rem;
+            line-height: 1.4;
+        }
+        .status-badge {
+            font-size: 0.8rem;
+            padding: 2px 6px;
+            border-radius: 4px;
+            background-color: #3b82f6;
+            color: white;
+        }
+    </style>
+</head>
+<body>
+
+    <header>
+        <span>IoTRust: Monitoreo de Técnicos y Geocercas</span>
+        <span id="refresh-status" style="font-size: 0.8rem; color: #94a3b8;">Sincronizado</span>
+    </header>
+    
+    <div id="map"></div>
+
+    <script>
+        // 1. Inicializar el mapa (se auto-ajustará con los datos)
+        const map = L.map('map').setView([14.6133, -90.5349], 12);
+
+        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+            maxZoom: 19,
+            attribution: '© OpenStreetMap colaboradores | IoTRust Tesis'
+        }).addTo(map);
+
+        const markersGroup = L.layerGroup().addTo(map);
+
+        // 2. Graficar una Geocerca de Referencia (Ejemplo: Polígono perimetral USAC Zona 12)
+        // Sustituye estos puntos con los vértices reales de tu base de datos si lo deseas
+        const usacGeofenceCoords = [
+            [14.5935, -90.5560],
+            [14.5940, -90.5450],
+            [14.5820, -90.5440],
+            [14.5815, -90.5550]
+        ];
+        
+        const geofencePolygon = L.polygon(usacGeofenceCoords, {
+            color: '#10b981',      // Borde verde esmeralda
+            fillColor: '#34d399',  // Relleno verde
+            fillOpacity: 0.2,      // Transparencia para ver las calles abajo
+            weight: 2
+        }).addTo(map).bindPopup('<b>Zona Permitida: Campus USAC Z.12</b>');
+
+        // 3. Iconos personalizados
+        const greenIcon = new L.Icon({
+            iconUrl: 'https://raw.githubusercontent.com/pointhi/leaflet-color-markers/master/img/marker-icon-2x-green.png',
+            shadowUrl: 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/0.7.7/images/marker-shadow.png',
+            iconSize: [25, 41],
+            iconAnchor: [12, 41],
+            popupAnchor: [1, -34],
+            shadowSize: [41, 41]
+        });
+
+        const redIcon = new L.Icon({
+            iconUrl: 'https://raw.githubusercontent.com/pointhi/leaflet-color-markers/master/img/marker-icon-2x-red.png',
+            shadowUrl: 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/0.7.7/images/marker-shadow.png',
+            iconSize: [25, 41],
+            iconAnchor: [12, 41],
+            popupAnchor: [1, -34],
+            shadowSize: [41, 41]
+        });
+
+        const API_URL = 'https://xh55b9nwcj.execute-api.us-east-1.amazonaws.com/prod/telemetry';
+        let unificadoInicial = false; // Bandera para centrar el mapa solo en la primera carga
+
+        async function cargarTelemetria() {
+            const statusEl = document.getElementById('refresh-status');
+            statusEl.innerText = "Actualizando...";
+            
+            try {
+                const response = await fetch(API_URL);
+                const tecnicos = await response.json();
+                
+                markersGroup.clearLayers();
+                const pointsArray = []; // Para almacenar las coordenadas y calcular el encuadre
+
+                tecnicos.forEach(tecnico => {
+                    const lat = parseFloat(tecnico.latitude);
+                    const lon = parseFloat(tecnico.longitude);
+                    pointsArray.push([lat, lon]);
+                    
+                    const icono = tecnico.inside_zone ? greenIcon : redIcon;
+                    const estadoZona = tecnico.inside_zone 
+                        ? '<b style="color:green;">DENTRO DE ZONA PERMITIDA</b>' 
+                        : '<b style="color:red;">⚠️ ALERTA: FUERA DE ZONA</b>';
+
+                    L.marker([lat, lon], { icon: icono })
+                        .addTo(markersGroup)
+                        .bindPopup(`
+                            <div class="popup-custom">
+                                <h3 style="margin: 0 0 8px 0;">Técnico ID: ${tecnico.technician_id}</h3>
+                                <b>Tarea:</b> ${tecnico.task_id} <br>
+                                <b>Estado:</b> <span class="status-badge">${tecnico.status}</span> <br>
+                                <b>Ubicación:</b> ${estadoZona} <br>
+                                <b>Notas:</b> ${tecnico.notes} <br>
+                                <hr style="border: 0; border-top: 1px solid #e2e8f0; margin: 8px 0;">
+                                <small style="color: #64748b;"><b>Última act (UTC):</b> ${tecnico.timestamp}</small>
+                            </div>
+                        `);
+                });
+                
+                // Auto-ajustar el zoom para mostrar todos los marcadores en la primera carga
+                if (pointsArray.length > 0 && !unificadoInicial) {
+                    const bounds = L.latLngBounds(pointsArray);
+                    map.fitBounds(bounds, { padding: [50, 50] });
+                    unificadoInicial = true; 
+                }
+                
+                statusEl.innerText = `Última actualización: ${new Date().toLocaleTimeString()}`;
+            } catch (error) {
+                console.error("Error cargando la telemetría en el mapa:", error);
+                statusEl.innerText = "Error de conexión";
+            }
+        }
+
+        cargarTelemetria();
+        setInterval(cargarTelemetria, 10000);
+    </script>
+</body>
+</html>
